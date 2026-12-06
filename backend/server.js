@@ -1,6 +1,7 @@
 const express = require('express');
 const multer = require('multer');
 const { GoogleGenerativeAI } = require('@google/generative-ai');
+const { Pool } = require('pg');
 const fs = require('fs');
 const path = require('path');
 require('dotenv').config();
@@ -8,11 +9,48 @@ require('dotenv').config();
 const app = express();
 const cors = require('cors');
 app.use(cors());
-const upload = multer({ dest: 'uploads/' });
+app.use(express.json({ limit: '5mb' }));
 
-const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
+const uploadsDir = path.join(__dirname, 'uploads');
+fs.mkdirSync(uploadsDir, { recursive: true });
+const upload = multer({ dest: uploadsDir });
 
-app.use(express.json());
+const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY || '');
+
+// PostgreSQL connection pool (configured via DATABASE_URL in Docker Compose)
+const pool = process.env.DATABASE_URL
+  ? new Pool({ connectionString: process.env.DATABASE_URL })
+  : null;
+
+async function initDb() {
+  if (!pool) {
+    console.log('DATABASE_URL not set — running without PostgreSQL persistence.');
+    return;
+  }
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS approved_cases (
+      id TEXT PRIMARY KEY,
+      status TEXT NOT NULL DEFAULT 'Pending',
+      verified_by TEXT,
+      verified_at TIMESTAMPTZ,
+      payload JSONB NOT NULL,
+      checklist JSONB NOT NULL DEFAULT '{"checked":{},"updatedAt":null}'::jsonb,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS extraction_logs (
+      id SERIAL PRIMARY KEY,
+      file_name TEXT,
+      case_number TEXT,
+      court_name TEXT,
+      urgency TEXT,
+      total_directions INTEGER,
+      used_fallback BOOLEAN NOT NULL DEFAULT FALSE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+  console.log('Connected to PostgreSQL and verified schema.');
+}
 
 async function generateWithFallback(prompt, fileData) {
   try {
@@ -34,6 +72,140 @@ async function generateWithFallback(prompt, fileData) {
 
 app.get('/', (req, res) => {
   res.json({ message: 'Aaroh backend is running!' });
+});
+
+// Healthcheck endpoint for Docker Compose & GitHub Actions CI/CD verification
+app.get('/api/health', async (req, res) => {
+  try {
+    if (pool) {
+      await pool.query('SELECT 1');
+      return res.json({ ok: true, service: 'aaroh-backend', database: 'connected', ts: new Date().toISOString() });
+    }
+    return res.json({ ok: true, service: 'aaroh-backend', database: 'not_configured', ts: new Date().toISOString() });
+  } catch (err) {
+    return res.status(503).json({ ok: false, service: 'aaroh-backend', database: 'unreachable', error: err.message });
+  }
+});
+
+// ── PostgreSQL Approved Cases CRUD ───────────────────────────────────────────
+
+app.get('/api/cases', async (req, res) => {
+  if (!pool) return res.status(503).json({ error: 'Database not configured' });
+  try {
+    const { rows } = await pool.query(
+      `SELECT id, status, payload, checklist
+       FROM approved_cases
+       ORDER BY verified_at DESC NULLS LAST, created_at DESC`
+    );
+    const cases = rows.map(r => ({ ...r.payload, id: r.id, status: r.status, _checklist: r.checklist }));
+    res.json({ cases });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/cases/seed', async (req, res) => {
+  if (!pool) return res.status(503).json({ error: 'Database not configured' });
+  try {
+    const incoming = Array.isArray(req.body?.cases) ? req.body.cases : [];
+    const { rows: countRows } = await pool.query('SELECT COUNT(*)::int AS cnt FROM approved_cases');
+    if (countRows[0].cnt < 8 && incoming.length) {
+      for (const c of incoming) {
+        await pool.query(
+          `INSERT INTO approved_cases (id, status, verified_by, verified_at, payload)
+           VALUES ($1, $2, $3, $4, $5)
+           ON CONFLICT (id) DO NOTHING`,
+          [c.id, c.status || 'Pending', c.verified_by || null, c.verified_at || null, c]
+        );
+      }
+    }
+    const { rows } = await pool.query(
+      `SELECT id, status, payload, checklist
+       FROM approved_cases
+       ORDER BY verified_at DESC NULLS LAST, created_at DESC`
+    );
+    res.json({ cases: rows.map(r => ({ ...r.payload, id: r.id, status: r.status, _checklist: r.checklist })) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/cases', async (req, res) => {
+  if (!pool) return res.status(503).json({ error: 'Database not configured' });
+  const c = req.body;
+  if (!c?.id) return res.status(400).json({ error: 'Case id is required' });
+  try {
+    await pool.query(
+      `INSERT INTO approved_cases (id, status, verified_by, verified_at, payload, updated_at)
+       VALUES ($1, $2, $3, $4, $5, NOW())
+       ON CONFLICT (id) DO UPDATE
+         SET status = EXCLUDED.status,
+             payload = EXCLUDED.payload,
+             updated_at = NOW()`,
+      [c.id, c.status || 'Pending', c.verified_by || null, c.verified_at || null, c]
+    );
+    res.status(201).json({ ok: true, id: c.id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/cases/:id', async (req, res) => {
+  if (!pool) return res.status(503).json({ error: 'Database not configured' });
+  const c = req.body;
+  try {
+    await pool.query(
+      `UPDATE approved_cases
+       SET status = $2, payload = $3, updated_at = NOW()
+       WHERE id = $1`,
+      [req.params.id, c.status || 'Pending', c]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.patch('/api/cases/:id/status', async (req, res) => {
+  if (!pool) return res.status(503).json({ error: 'Database not configured' });
+  const { status } = req.body || {};
+  if (!status) return res.status(400).json({ error: 'status is required' });
+  try {
+    await pool.query(
+      `UPDATE approved_cases
+       SET status = $2,
+           payload = jsonb_set(payload, '{status}', to_jsonb($2::text), true),
+           updated_at = NOW()
+       WHERE id = $1`,
+      [req.params.id, status]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/cases/:id/steps', async (req, res) => {
+  if (!pool) return res.status(503).json({ error: 'Database not configured' });
+  try {
+    await pool.query(
+      `UPDATE approved_cases SET checklist = $2, updated_at = NOW() WHERE id = $1`,
+      [req.params.id, req.body || { checked: {}, updatedAt: null }]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/cases/:id', async (req, res) => {
+  if (!pool) return res.status(503).json({ error: 'Database not configured' });
+  try {
+    await pool.query('DELETE FROM approved_cases WHERE id = $1', [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 app.post('/api/extract', upload.single('pdf'), async (req, res) => {
@@ -278,6 +450,21 @@ LOW: Direction is ambiguous, uses permissive language like may,
       observations: extractedData.directions.filter(d => d.category === 'OBSERVATION').length,
     };
 
+    if (pool) {
+      pool.query(
+        `INSERT INTO extraction_logs (file_name, case_number, court_name, urgency, total_directions, used_fallback)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [
+          req.file?.originalname || null,
+          extractedData?.case_metadata?.case_number || null,
+          extractedData?.case_metadata?.court_name || null,
+          extractedData?.overall_assessment?.urgency || null,
+          summary.total_directions,
+          false,
+        ]
+      ).catch(err => console.error('Failed to log extraction:', err.message));
+    }
+
     fs.unlinkSync(pdfPath);
 
     res.json({
@@ -303,8 +490,12 @@ LOW: Direction is ambiguous, uses permissive language like may,
   }
 });
 
-const PORT = 3000;
-app.listen(PORT, () => {
-  console.log(`Aaroh Server running on http://localhost:${PORT}`);
-  console.log('Ready to process court judgments.');
-});
+const PORT = Number(process.env.PORT) || 3000;
+initDb()
+  .catch(err => console.error('PostgreSQL init warning:', err.message))
+  .finally(() => {
+    app.listen(PORT, '0.0.0.0', () => {
+      console.log(`Aaroh Server running on http://0.0.0.0:${PORT}`);
+      console.log('Ready to process court judgments.');
+    });
+  });

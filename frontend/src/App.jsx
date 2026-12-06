@@ -6,6 +6,7 @@ import AboutPage from './AboutPage'
 import Footer from './Footer'
 import LoginPage from './LoginPage'
 import { findDemoExtraction, DEMO_EXTRACTIONS } from './data/demoExtractions'
+import { API_BASE, apiSeedCases } from './api'
 
 const SEED_CASES = [
 
@@ -491,6 +492,7 @@ export default function App() {
     if (!localStorage.getItem('approved_cases') || JSON.parse(localStorage.getItem('approved_cases') || '[]').length < 8) {
       localStorage.setItem('approved_cases', JSON.stringify(SEED_CASES))
     }
+    apiSeedCases(SEED_CASES)
 
     setView('upload')
   }
@@ -501,9 +503,10 @@ export default function App() {
     setView('login')
   }
 
-  // On mount: restore any pending extraction so Approve/Reject are always reachable
+  // On mount: sync PostgreSQL seed cases & restore any pending extraction
   useEffect(() => {
     if (!loadUser()) return  // don't restore if not logged in
+    apiSeedCases(SEED_CASES)
     const pending = loadPending()
     if (pending?.extractedData) {
       setResult(pending.extractedData)
@@ -541,7 +544,7 @@ export default function App() {
       const form = new FormData()
       form.append('pdf', file)
 
-      const res  = await fetch(`${import.meta.env.VITE_API_URL || 'http://localhost:3000'}/api/extract`, { method: 'POST', body: form })
+      const res  = await fetch(`${API_BASE}/api/extract`, { method: 'POST', body: form })
       const json = await res.json()
       console.log('API response:', json)
 

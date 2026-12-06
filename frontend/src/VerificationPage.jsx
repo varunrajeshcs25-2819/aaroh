@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import './VerificationPage.css'
+import { apiCreateCase } from './api'
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -288,7 +289,7 @@ export default function VerificationPage({ pdfUrl, result, onReject, onApprove }
     if (editRecord) setEdits(prev => [...prev, editRecord])
   }
 
-  function handleApprove() {
+  async function handleApprove() {
     setSaving(true)
     const now     = new Date()
     const dateStr = now.toLocaleDateString('en-IN', { day: '2-digit', month: 'long', year: 'numeric' })
@@ -345,6 +346,8 @@ export default function VerificationPage({ pdfUrl, result, onReject, onApprove }
       existing.push(record)
       localStorage.setItem('approved_cases', JSON.stringify(existing))
     } catch { /* storage unavailable */ }
+
+    await apiCreateCase(record)
 
     setSaving(false)
     onApprove()

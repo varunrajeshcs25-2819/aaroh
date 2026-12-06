@@ -1,5 +1,6 @@
 import { useState, useMemo, useEffect, useRef } from 'react'
 import './Dashboard.css'
+import { apiFetchCases, apiUpdateCase, apiUpdateStatus, apiDeleteCase, apiSaveSteps } from './api'
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -95,12 +96,14 @@ function saveStatus(id, status) {
     const cases = loadAllCases()
     localStorage.setItem('approved_cases', JSON.stringify(cases.map(c => c.id === id ? { ...c, status } : c)))
   } catch { /* ignore */ }
+  apiUpdateStatus(id, status)
 }
 
 function deleteCase(id) {
   try {
     localStorage.setItem('approved_cases', JSON.stringify(loadAllCases().filter(c => c.id !== id)))
   } catch { /* ignore */ }
+  apiDeleteCase(id)
 }
 
 // ── Detail modal helpers ──────────────────────────────────────────────────────
@@ -153,8 +156,10 @@ function saveSteps(id, checked) {
     day: '2-digit', month: 'short', year: 'numeric',
     hour: '2-digit', minute: '2-digit', hour12: true,
   })
-  try { localStorage.setItem(stepsKey(id), JSON.stringify({ checked, updatedAt })) }
+  const payload = { checked, updatedAt }
+  try { localStorage.setItem(stepsKey(id), JSON.stringify(payload)) }
   catch { /* ignore */ }
+  apiSaveSteps(id, payload)
   return updatedAt
 }
 
@@ -840,6 +845,19 @@ export default function Dashboard() {
   const [sortUrgency,      setSortUrgency]      = useState(false)
   const [deleteToast,      setDeleteToast]      = useState(null)
 
+  useEffect(() => {
+    apiFetchCases().then(remote => {
+      if (Array.isArray(remote) && remote.length > 0) {
+        remote.forEach(c => {
+          if (c._checklist?.updatedAt) {
+            try { localStorage.setItem(stepsKey(c.id), JSON.stringify(c._checklist)) } catch { /* ignore */ }
+          }
+        })
+        setCases(remote)
+      }
+    })
+  }, [])
+
   function handleStatusChange(id, newStatus) {
     saveStatus(id, newStatus)
     setCases(prev => prev.map(c => c.id === id ? { ...c, status: newStatus } : c))
@@ -852,6 +870,7 @@ export default function Dashboard() {
         loadAllCases().map(c => c.id === updatedCase.id ? updatedCase : c)
       ))
     } catch { /* ignore */ }
+    apiUpdateCase(updatedCase)
     setCases(prev => prev.map(c => c.id === updatedCase.id ? updatedCase : c))
     setEditCase(null)
     setDeleteToast('Changes saved')

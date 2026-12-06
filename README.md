@@ -62,11 +62,24 @@ Approved cases flow into the dashboard with urgency tracking, deadline calculati
 
 | Layer | Technology |
 |-------|-----------|
-| Frontend | React + Vite |
-| Backend | Node.js + Express |
+| Frontend | React 19 + Vite 8 (served via Nginx 1.27 Alpine) |
+| Backend | Node.js 22 + Express 5 |
 | AI | Google Gemini API (gemini-2.5-flash / gemini-1.5-flash fallback) |
-| Storage | localStorage (prototype) → PostgreSQL (production) |
-| Hosting | Vercel (frontend) + Render (backend) |
+| Database | PostgreSQL 16 Alpine (`pgdata` persistent Docker volume) |
+| DevOps & Hosting | Docker Compose + AWS EC2 + GitHub Actions CI/CD (`ghcr.io`) |
+
+---
+
+## Running with Docker Compose (Recommended)
+
+```bash
+cp .env.example .env
+# Edit .env to set your GEMINI_API_KEY and POSTGRES_PASSWORD
+docker compose up -d --build
+```
+
+Open `http://localhost` (healthcheck at `http://localhost/api/health`).
+For full AWS EC2 deployment & GitHub Actions CI/CD steps, see [DEPLOYMENT.md](./DEPLOYMENT.md).
 
 ---
 
