@@ -24,7 +24,7 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
-    image: ${REGISTRY_IMAGE_PREFIX:-ghcr.io/varunrajeshcs25-2819}/aaroh-backend:latest
+    image: ${REGISTRY_IMAGE_PREFIX:-ghcr.io/vaanyaagarwal27}/aaroh-backend:latest
     container_name: aaroh-backend
     restart: unless-stopped
     environment:
@@ -42,7 +42,7 @@ services:
     build:
       context: ./frontend
       dockerfile: Dockerfile
-    image: ${REGISTRY_IMAGE_PREFIX:-ghcr.io/varunrajeshcs25-2819}/aaroh-frontend:latest
+    image: ${REGISTRY_IMAGE_PREFIX:-ghcr.io/vaanyaagarwal27}/aaroh-frontend:latest
     container_name: aaroh-frontend
     restart: unless-stopped
     ports:

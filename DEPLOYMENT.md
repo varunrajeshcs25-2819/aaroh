@@ -87,7 +87,7 @@ newgrp docker
 ### Step 3: Clone Repo & Configure `.env` on EC2
 ```bash
 mkdir -p ~/aaroh && cd ~/aaroh
-git clone https://github.com/varunrajeshcs25-2819/aaroh.git .
+git clone https://github.com/vaanyaagarwal27/aaroh.git .
 cp .env.example .env
 nano .env   # Set strong POSTGRES_PASSWORD and your GEMINI_API_KEY
 
